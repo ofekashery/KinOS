@@ -1,0 +1,11 @@
+{
+  "plugins": ["react", "typescript", "jsx-a11y", "unicorn", "oxc"],
+  "categories": {
+    "correctness": "error"
+  },
+  "ignorePatterns": ["src/components/ui/**", "dist"],
+  "rules": {
+    "jsx-a11y/no-autofocus": "off",
+    "jsx-a11y/prefer-tag-over-role": "off"
+  }
+}

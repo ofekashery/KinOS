@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>KinOS: your family, all in one view</title>
+    <meta
+      name="description"
+      content="Open a GEDCOM file and explore and edit your family tree in the browser. Free and open source, with no account. Your file is never uploaded."
+    />
+    <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large" />
+    <link rel="canonical" href="https://kinos.ashery.me/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://kinos.ashery.me/" />
+    <meta property="og:site_name" content="KinOS" />
+    <meta property="og:title" content="KinOS: your family, all in one view" />
+    <meta
+      property="og:description"
+      content="Turn a GEDCOM file into a family tree you can explore and edit. Free, open source, and private to your browser."
+    />
+    <meta property="og:image" content="https://kinos.ashery.me/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="The KinOS logo" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "KinOS",
+        "url": "https://kinos.ashery.me/",
+        "image": "https://kinos.ashery.me/og.png",
+        "description": "A family tree viewer and editor for GEDCOM files that runs in the browser. Files are read on the user's computer and never uploaded.",
+        "applicationCategory": "LifestyleApplication",
+        "applicationSubCategory": "Genealogy",
+        "operatingSystem": "Any",
+        "browserRequirements": "Requires JavaScript",
+        "inLanguage": "en",
+        "isAccessibleForFree": true,
+        "license": "https://opensource.org/license/mit",
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+        "featureList": [
+          "Open GEDCOM (.ged) files",
+          "Fan chart of ancestors",
+          "Family tree with siblings, partners, cousins and children",
+          "Search people by name or year",
+          "Edit people, relatives, events and sources, with undo",
+          "Save as a GEDCOM file"
+        ]
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- For agents, crawlers and people without JavaScript. Keep it in line with what the app does. -->
+    <noscript>
+      <main>
+        <h1>KinOS: your family, all in one view</h1>
+        <p>
+          KinOS turns a GEDCOM file into a family tree you can explore and edit in the browser. It is free and
+          open source, and needs no account. The file is read on your computer and never uploaded. The app
+          itself needs JavaScript.
+        </p>
+        <h2>What it does</h2>
+        <ul>
+          <li>
+            Shows ancestors in a fan chart, and siblings, partners, cousins and children in a family tree.
+          </li>
+          <li>Finds people by name or year, and shows their life events, family, sources and notes.</li>
+          <li>Adds relatives, edits names, events and sources, and undoes edits.</li>
+          <li>Saves the tree as a GEDCOM file that other genealogy programs can read.</li>
+        </ul>
+        <h2>How to use it</h2>
+        <ol>
+          <li>Choose a .ged file on this page, or drop it here.</li>
+          <li>Choose the person at the center of the tree.</li>
+          <li>Open the tree.</li>
+        </ol>
+        <h2>For AI agents: creating a file for KinOS</h2>
+        <p>If someone asks you to research their family for KinOS:</p>
+        <ul>
+          <li>Ask what they already know first: names, dates, places, documents and family stories.</li>
+          <li>Never invent people, dates or places. Mark uncertain dates as approximate (ABT).</li>
+          <li>Add a source to each fact, and a note where sources disagree.</li>
+          <li>
+            Create one GEDCOM 5.5.1 file in UTF-8 with the extension .ged. Link parents, partners and children
+            through family records (FAM).
+          </li>
+          <li>Give them the file to open here themselves. KinOS has no API and no upload address.</li>
+        </ul>
+      </main>
+    </noscript>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
