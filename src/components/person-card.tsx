@@ -4,11 +4,14 @@ import {
   PencilIcon,
   PlusIcon,
   SplitIcon,
+  StarIcon,
+  Trash2Icon,
   UnlinkIcon,
   XIcon,
 } from 'lucide-react'
-import { type ReactNode, useMemo, useState } from 'react'
+import { type ReactNode, useMemo, useRef, useState } from 'react'
 import type { EditRequest } from '@/components/edit-dialog'
+import { MediaButton, stage, titleOf } from '@/components/media'
 import { Avatar, lifespanOf } from '@/components/person-picker'
 import { Button } from '@/components/ui/button'
 import {
@@ -18,10 +21,12 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import type { FactRef, Relation } from '@/gedcom/edit'
+import type { FactRef, MediaOwner, Relation } from '@/gedcom/edit'
+import { useTree } from '@/data/tree-context'
+import { isImage } from '@/media/kind'
 import { parentsOf, spouseIn } from '@/model/family'
 import { QUALITY } from '@/model/quality'
-import type { Citation, FamilyTree, LifeEvent, Person } from '@/model/types'
+import type { Citation, FamilyTree, LifeEvent, Media, Person } from '@/model/types'
 
 interface Props {
   tree: FamilyTree
@@ -172,7 +177,7 @@ export function PersonCard({
 
         <Tabs key={person.id} defaultValue="story" className="mt-2 gap-3">
           <TabsList className="h-9! w-full rounded-full">
-            {['Story', 'Family', 'Sources', 'Notes'].map((t) => (
+            {['Story', 'Family', 'Photos', 'Sources', 'Notes'].map((t) => (
               <TabsTrigger key={t} value={t.toLowerCase()} className="rounded-full">
                 {t}
               </TabsTrigger>
@@ -183,6 +188,9 @@ export function PersonCard({
           </TabsContent>
           <TabsContent value="family">
             <FamilyTab tree={tree} person={person} onOpen={onOpen} onEdit={onEdit} />
+          </TabsContent>
+          <TabsContent value="photos">
+            <Photos tree={tree} person={person} />
           </TabsContent>
           <TabsContent value="sources">
             {sources.length ? (
@@ -196,6 +204,15 @@ export function PersonCard({
                       <p className="text-muted-foreground" dir="auto">
                         {s.byline}
                       </p>
+                    )}
+                    {s.media.length > 0 && (
+                      <ul className="mt-2 space-y-1">
+                        {s.media.map((m, i) => (
+                          <li key={i}>
+                            <MediaButton media={m} />
+                          </li>
+                        ))}
+                      </ul>
                     )}
                     <ul className="mt-2 space-y-2 border-s ps-3">
                       {s.uses.map((u, i) => (
@@ -232,6 +249,11 @@ export function PersonCard({
                           {u.citation.text && (
                             <LongText text={u.citation.text} className="mt-1 text-muted-foreground" />
                           )}
+                          {u.citation.media.map((m, j) => (
+                            <div key={j} className="mt-1">
+                              <MediaButton media={m} />
+                            </div>
+                          ))}
                         </li>
                       ))}
                     </ul>
@@ -292,6 +314,106 @@ function LongText({ text, limit = 260, className }: { text: string; limit?: numb
   )
 }
 
+interface Photo {
+  media: Media
+  at: MediaOwner
+  /** What it belongs to, when that is not the person in general */
+  about?: string
+}
+
+function photosOf(tree: FamilyTree, person: Person): Photo[] {
+  const from = (at: MediaOwner, media: Media[], about?: string) => media.map((m) => ({ media: m, at, about }))
+  const { id } = person
+  return [
+    ...from({ record: 'INDI', id }, person.media),
+    ...person.events.flatMap((e, event) => from({ record: 'INDI', id, event }, e.media, e.label)),
+    ...person.spouseFamilyIds.flatMap((familyId) => {
+      const f = tree.families.get(familyId)!
+      return [
+        ...from({ record: 'FAM', id: familyId }, f.media, 'Family'),
+        ...f.events.flatMap((e, event) => from({ record: 'FAM', id: familyId, event }, e.media, e.label)),
+      ]
+    }),
+  ]
+}
+
+function Photos({ tree, person }: { tree: FamilyTree; person: Person }) {
+  const { edit } = useTree()
+  const input = useRef<HTMLInputElement>(null)
+  const photos = photosOf(tree, person)
+  const name = person.name.full
+  const [failed, setFailed] = useState(false)
+  const add = async (list: File[]) => {
+    const files = await stage(list)
+    if (!files.length) return
+    edit(
+      files.length === 1 ? `Add ${files[0].title}` : `Add ${files.length} files`,
+      (e) => files.forEach((f) => e.addMedia({ record: 'INDI', id: person.id }, f.path, f.title)),
+      new Map(files.map((f) => [f.path, f.blob])),
+    )
+  }
+  return (
+    <>
+      {photos.length ? (
+        <ul className="mb-6 grid grid-cols-3 gap-x-2 gap-y-3">
+          {photos.map(({ media, at, about }, i) => {
+            const own = at.record === 'INDI' && at.event === undefined
+            const isProfile = media === person.photo
+            return (
+              <li key={i} className="min-w-0">
+                <MediaButton media={media} tile />
+                <div className="mt-1 flex items-center">
+                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" dir="auto">
+                    {isProfile ? 'Profile photo' : (about ?? titleOf(media))}
+                  </span>
+                  {own && isImage(media) && !isProfile && (
+                    <IconButton
+                      label={`Use as profile photo: ${titleOf(media)}`}
+                      onClick={() =>
+                        edit(`Change photo of ${name}`, (e) => e.setProfilePhoto(person.id, media.link))
+                      }
+                    >
+                      <StarIcon />
+                    </IconButton>
+                  )}
+                  <IconButton
+                    label={`Remove ${titleOf(media)}`}
+                    onClick={() => edit(`Remove ${titleOf(media)}`, (e) => e.removeMedia(at, media.link))}
+                  >
+                    <Trash2Icon />
+                  </IconButton>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      ) : (
+        <Empty>No photos are recorded for this person.</Empty>
+      )}
+      <input
+        ref={input}
+        type="file"
+        multiple
+        accept="image/*,.pdf"
+        hidden
+        onChange={(e) => {
+          setFailed(false)
+          add([...(e.target.files ?? [])]).catch(() => setFailed(true))
+          e.target.value = ''
+        }}
+      />
+      <Button variant="secondary" size="lg" className="w-full" onClick={() => input.current?.click()}>
+        <PlusIcon /> Add photos
+      </Button>
+      {failed && (
+        <p role="alert" className="mt-2 text-center text-destructive">
+          These files could not be added.
+        </p>
+      )}
+    </>
+  )
+}
+
 interface Entry {
   key: string
   event: LifeEvent
@@ -329,7 +451,7 @@ function Story({ tree, person, onOpen }: { tree: FamilyTree; person: Person; onO
           const { date, place, label, type } = child.birth
           list.push({
             key: `c${childId}`,
-            event: { type, label, date, place, notes: [], citations: [] },
+            event: { type, label, date, place, notes: [], citations: [], media: [] },
             label: `Birth of ${kind}`,
             other: child,
           })
@@ -651,7 +773,10 @@ function collectSources(tree: FamilyTree, person: Person) {
       ]
     }),
   ]
-  const groups = new Map<string, { key: string; title: string; byline: string; uses: SourceUse[] }>()
+  const groups = new Map<
+    string,
+    { key: string; title: string; byline: string; media: Media[]; uses: SourceUse[] }
+  >()
   for (const u of uses) {
     const source = u.citation.sourceId ? tree.sources.get(u.citation.sourceId) : undefined
     const title = source?.title ?? u.citation.title ?? 'Source missing from the file'
@@ -661,6 +786,7 @@ function collectSources(tree: FamilyTree, person: Person) {
         key,
         title,
         byline: [source?.author, source?.publication, source?.repository].filter(Boolean).join(' · '),
+        media: source?.media ?? [],
         uses: [],
       })
     }

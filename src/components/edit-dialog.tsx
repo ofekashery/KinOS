@@ -1,5 +1,6 @@
-import { PlusIcon, Trash2Icon, TriangleAlertIcon } from 'lucide-react'
-import { type ComponentProps, type FormEvent, type ReactNode, useId, useMemo, useState } from 'react'
+import { PaperclipIcon, PlusIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon } from 'lucide-react'
+import { type ComponentProps, type FormEvent, type ReactNode, useId, useMemo, useRef, useState } from 'react'
+import { MediaButton, stage } from '@/components/media'
 import { Avatar, lifespanOf, PersonPicker } from '@/components/person-picker'
 import { SuggestInput } from '@/components/suggest-input'
 import { Button } from '@/components/ui/button'
@@ -17,6 +18,7 @@ import {
   GedcomEditor,
   hasDetail,
   isCustom,
+  type MediaOwner,
   type PersonDraft,
   relate,
   type Relation,
@@ -28,7 +30,7 @@ import { birthSurnameOf, parentFamily, spouseIn } from '@/model/family'
 import { QUALITY } from '@/model/quality'
 import type { PeopleIndex } from '@/model/search'
 import type { SuggestionKind } from '@/model/suggest'
-import type { Family, FamilyTree, Person } from '@/model/types'
+import type { Family, FamilyTree, Media, Person } from '@/model/types'
 
 export type EditRequest =
   | { type: 'person'; id: string }
@@ -399,6 +401,7 @@ function AddSource({ tree, id, onClose, onDone, onChanged }: Shared & { id: stri
   const [sourceId, setSourceId] = useState(known[0]?.id ?? '')
   const [source, setSource] = useState<SourceDraft>({ title: '', author: '', publication: '' })
   const [citation, setCitation] = useState(blankCitation)
+  const [files, setFiles] = useState<Staged[]>([])
   return (
     <Form
       title="Add a source"
@@ -407,8 +410,14 @@ function AddSource({ tree, id, onClose, onDone, onChanged }: Shared & { id: stri
       onCancel={onClose}
       onSubmit={() => {
         const title = existing ? tree.sources.get(sourceId)!.title : source.title.trim()
-        edit(`Add source ${title}`, (e) =>
-          e.addCitation(facts[fact].at, existing ? sourceId : e.addSource(source), citation),
+        edit(
+          `Add source ${title}`,
+          (e) => {
+            const sourceRecord = existing ? sourceId : e.addSource(source)
+            e.addCitation(facts[fact].at, sourceRecord, citation)
+            addFiles(e, { record: 'SOUR', id: sourceRecord }, files)
+          },
+          blobsOf(files),
         )
         onDone()
       }}
@@ -460,6 +469,13 @@ function AddSource({ tree, id, onClose, onDone, onChanged }: Shared & { id: stri
           onChanged()
         }}
       />
+      <SourceFiles
+        files={files}
+        onFiles={(f) => {
+          setFiles(f)
+          onChanged()
+        }}
+      />
     </Form>
   )
 }
@@ -481,6 +497,10 @@ function EditSource({
   const [source, setSource] = useState(() => (id ? new GedcomEditor(text).sourceDraft(id) : undefined))
   const [citation, setCitation] = useState(() => new GedcomEditor(text).citationDraft(at, index))
   const [removing, setRemoving] = useState(false)
+  const [files, setFiles] = useState<Staged[]>([])
+  const [removed, setRemoved] = useState<number[]>([])
+  const media = id ? tree.sources.get(id)!.media : cited.media
+  const owner: MediaOwner = id ? { record: 'SOUR', id } : { ...at, citation: index }
   const uses = useMemo(() => {
     const all = [...tree.people.values(), ...tree.families.values()].flatMap((r) => [
       ...r.citations,
@@ -513,10 +533,17 @@ function EditSource({
       action="Done"
       onCancel={onClose}
       onSubmit={() => {
-        edit(`Edit source ${title}`, (e) => {
-          e.updateCitation(at, index, citation)
-          if (id && source) e.updateSource(id, source)
-        })
+        edit(
+          `Edit source ${title}`,
+          (e) => {
+            e.updateCitation(at, index, citation)
+            if (id && source) e.updateSource(id, source)
+            // From the last, so that the positions of the others stay right
+            for (const link of removed.toSorted((a, b) => b - a)) e.removeMedia(owner, link)
+            addFiles(e, owner, files)
+          },
+          blobsOf(files),
+        )
         onDone()
       }}
       extra={
@@ -548,7 +575,107 @@ function EditSource({
           onChanged()
         }}
       />
+      <SourceFiles
+        media={media}
+        removed={removed}
+        files={files}
+        onFiles={(f) => {
+          setFiles(f)
+          onChanged()
+        }}
+        onRemoved={(links) => {
+          setRemoved(links)
+          onChanged()
+        }}
+      />
     </Form>
+  )
+}
+
+type Staged = Awaited<ReturnType<typeof stage>>[number]
+
+const blobsOf = (files: Staged[]) => new Map(files.map((f) => [f.path, f.blob]))
+const addFiles = (e: GedcomEditor, owner: MediaOwner, files: Staged[]) =>
+  files.forEach((f) => e.addMedia(owner, f.path, f.title))
+
+/** Documents of a source, such as a scan or a photo of the record. Changes apply with the form. */
+function SourceFiles({
+  media = [],
+  removed = [],
+  files,
+  onFiles,
+  onRemoved,
+}: {
+  media?: Media[]
+  /** Positions of files to take away */
+  removed?: number[]
+  files: Staged[]
+  onFiles(files: Staged[]): void
+  onRemoved?(links: number[]): void
+}) {
+  const input = useRef<HTMLInputElement>(null)
+  const [failed, setFailed] = useState(false)
+  return (
+    <div>
+      <p className="mb-1 text-xs text-muted-foreground">Files of this source</p>
+      <ul className="space-y-1">
+        {media.map((m, i) => {
+          const gone = removed.includes(m.link)
+          return (
+            <li key={i} className="flex items-center gap-1">
+              <div className={cn('min-w-0 flex-1', gone && 'line-through opacity-50')}>
+                <MediaButton media={m} />
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={gone ? 'Keep this file' : 'Remove this file'}
+                title={gone ? 'Keep this file' : 'Remove this file'}
+                onClick={() => onRemoved?.(gone ? removed.filter((l) => l !== m.link) : [...removed, m.link])}
+              >
+                {gone ? <Undo2Icon /> : <Trash2Icon />}
+              </Button>
+            </li>
+          )
+        })}
+        {files.map((f) => (
+          <li key={f.path} className="flex items-center gap-1">
+            <span className="min-w-0 flex-1 truncate rounded-lg bg-secondary px-2.5 py-1.5" dir="auto">
+              {f.name}
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Remove this file"
+              title="Remove this file"
+              onClick={() => onFiles(files.filter((x) => x !== f))}
+            >
+              <Trash2Icon />
+            </Button>
+          </li>
+        ))}
+      </ul>
+      <input
+        ref={input}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          setFailed(false)
+          stage(e.target.files ?? []).then(
+            (added) => onFiles([...files, ...added]),
+            () => setFailed(true),
+          )
+          e.target.value = ''
+        }}
+      />
+      <Button type="button" variant="ghost" onClick={() => input.current?.click()}>
+        <PaperclipIcon /> Attach a file
+      </Button>
+      {failed && <Warning>This file could not be read.</Warning>}
+    </div>
   )
 }
 

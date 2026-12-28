@@ -1,7 +1,10 @@
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowRightIcon, FileUpIcon } from 'lucide-react'
-import { type DragEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowRightIcon, FolderOpenIcon } from 'lucide-react'
+import { type DragEvent, useMemo, useRef, useState } from 'react'
+import { CopyPrompt } from '@/components/copy-prompt'
 import { ImportReport } from '@/components/import-report'
+import { LibraryContext } from '@/components/media'
+import { OnlineFiles } from '@/components/online-files'
 import { Avatar, lifespanOf, PersonPicker } from '@/components/person-picker'
 import { Button } from '@/components/ui/button'
 import {
@@ -12,30 +15,23 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { RESEARCH_PROMPT } from '@/data/prompts'
+import type { SavedTree } from '@/data/storage'
 import { useTree } from '@/data/tree-context'
 import { decodeGedcom } from '@/gedcom/decode'
 import { GedcomError, parseGedcom } from '@/gedcom/parse'
 import { cn } from '@/lib/utils'
+import { detach, type Entry, libraryOf, onlyMedia, type StoredFiles } from '@/media/library'
+import { type Found, openFiles, openFolder, openZip, pathsOf, readDropped } from '@/media/open'
 import { suggestCenter } from '@/model/family'
 import { PeopleIndex } from '@/model/search'
 import type { FamilyTree } from '@/model/types'
 
 interface Pending {
   tree: FamilyTree
-  text: string
-  encoding: string
-  fileName: string
-  suggested: string
+  saved: SavedTree
+  files: { entries: Entry[]; stored: StoredFiles }
 }
-
-/** For people without a file: what to ask an AI agent for */
-const AGENT_PROMPT = `Help me research my family tree and create a GEDCOM file.
-
-1. First ask me what I already know: names, dates, places, and any documents or family stories.
-2. Then research earlier generations in the records and sources you can reach. Ask me when you are not sure that a record is about the right person.
-3. Never invent people, dates or places. Leave out what you cannot find, and mark uncertain dates as approximate (ABT).
-4. Add a source to each fact you find, and a note where sources disagree.
-5. Give me the result as one GEDCOM 5.5.1 file, encoded in UTF-8, with the extension .ged. Link parents, partners and children through family records (FAM).`
 
 /** Opening a tree replaces the one in this browser, so ask first when it has edits that are in no file. */
 function useReplace() {
@@ -63,10 +59,12 @@ function useReplace() {
           </Button>
           <Button
             onClick={async () => {
-              const result = await save().catch(() => undefined)
-              // A file changed elsewhere is not replaced, so offer a new one.
-              const done = result?.status === 'changed' ? await save(true).catch(() => undefined) : result
-              if (done?.status !== 'saved' && done?.status !== 'downloaded') return
+              const again = { changed: 'new', place: 'folder' } as const
+              let result = await save().catch(() => undefined)
+              // A file changed elsewhere is not replaced, so this version becomes a new one.
+              if (result?.status === 'changed' || result?.status === 'place')
+                result = await save(again[result.status]).catch(() => undefined)
+              if (!result || !['saved', 'downloaded', 'copied'].includes(result.status)) return
               setWaiting(undefined)
               waiting?.()
             }}
@@ -101,35 +99,80 @@ export function WelcomePage() {
 function Start({ onRead }: { onRead(p: Pending): void }) {
   const { open } = useTree()
   const input = useRef<HTMLInputElement>(null)
+  const folderInput = useRef<HTMLInputElement>(null)
   const [dragging, setDragging] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
-  const [copied, setCopied] = useState<string>()
-  useEffect(() => {
-    if (!copied) return
-    const timer = setTimeout(() => setCopied(undefined), 2500)
-    return () => clearTimeout(timer)
-  }, [copied])
+  /** The GEDCOM files of a folder that has several */
+  const [choices, setChoices] = useState<Found[]>()
 
-  const read = async (file: File | undefined) => {
-    if (!file) return
+  const attempt = async (work: () => Promise<void>) => {
     setError(undefined)
+    setChoices(undefined)
     setBusy(true)
     try {
-      const buffer = await file.arrayBuffer()
-      const start = new Uint8Array(buffer, 0, Math.min(2, buffer.byteLength))
-      if (start[0] === 0x50 && start[1] === 0x4b)
-        throw new GedcomError('This is a ZIP file. Unzip it first, then choose the .ged file inside.')
-      // Let the "Reading" state appear before the parser takes over the page.
-      await new Promise((r) => setTimeout(r, 30))
-      const { text, encoding, guessed } = decodeGedcom(buffer)
-      const tree = parseGedcom(text, encoding, guessed)
-      onRead({ tree, text, encoding, fileName: file.name, suggested: suggestCenter(tree) })
+      await work()
     } catch (e) {
-      console.error(e)
-      setError(e instanceof GedcomError ? e.message : 'This file could not be read. Try exporting it again.')
-      setBusy(false)
+      if (!(e instanceof DOMException && e.name === 'AbortError')) {
+        console.error(e)
+        setError(
+          e instanceof GedcomError ? e.message : 'This could not be read. Try again, or export it again.',
+        )
+      }
     }
+    setBusy(false)
+  }
+
+  const read = async (found: Found, partial = false) => {
+    // Let the "Reading" state appear before the parser takes over the page.
+    await new Promise((r) => setTimeout(r, 30))
+    const file = await found.read()
+    const { text, encoding, guessed } = decodeGedcom(await file.arrayBuffer())
+    const tree = parseGedcom(text, encoding, guessed)
+    const stored = partial ? onlyMedia(found.stored, tree.report.media) : found.stored
+    if (partial) {
+      for (const [path, { blob }] of stored) {
+        const copy = await detach(blob).catch(() => undefined)
+        // One damaged photo must not keep the tree closed. The report counts it as not found.
+        if (copy) stored.set(path, { blob: copy })
+        else stored.delete(path)
+      }
+    }
+    onRead({
+      tree,
+      saved: {
+        text,
+        encoding,
+        fileName: found.name,
+        centerId: suggestCenter(tree),
+        file: found.handle,
+        folder: found.folder,
+        fileTime: found.handle && file.lastModified,
+      },
+      files: { entries: found.entries, stored },
+    })
+  }
+  const choose = (all: Found[], partial = false) => {
+    if (all.length === 1) return read(all[0], partial)
+    setChoices(all.map((f) => (partial ? { ...f, partial } : f)))
+    return Promise.resolve()
+  }
+
+  const readFile = (file: File | undefined) => {
+    if (!file) return
+    return attempt(async () => {
+      const start = new Uint8Array(await file.slice(0, 2).arrayBuffer())
+      if (start[0] === 0x50 && start[1] === 0x4b)
+        return choose(openZip(new Uint8Array(await file.arrayBuffer())))
+      return read({ name: file.name, entries: [], stored: new Map(), read: () => Promise.resolve(file) })
+    })
+  }
+
+  const chooseFolder = () => {
+    if (!window.showDirectoryPicker) return folderInput.current?.click()
+    void attempt(async () =>
+      choose(await openFolder(await window.showDirectoryPicker!({ id: 'kinos', mode: 'read' }))),
+    )
   }
 
   const center = open?.tree.people.get(open.saved.centerId)
@@ -137,7 +180,16 @@ function Start({ onRead }: { onRead(p: Pending): void }) {
   const drop = (e: DragEvent) => {
     e.preventDefault()
     setDragging(false)
-    void read(e.dataTransfer.files[0])
+    // Both must be asked for before the event ends.
+    const item = e.dataTransfer.items[0]
+    const [file, entry] = [e.dataTransfer.files[0], item?.webkitGetAsEntry?.()]
+    if (!entry?.isDirectory) return void readFile(file)
+    const handle = item.getAsFileSystemHandle?.()
+    void attempt(async () => {
+      const folder = await handle
+      if (folder) return choose(await openFolder(folder as FileSystemDirectoryHandle))
+      return choose(openFiles(await readDropped(entry as FileSystemDirectoryEntry)), true)
+    })
   }
 
   return (
@@ -146,8 +198,8 @@ function Start({ onRead }: { onRead(p: Pending): void }) {
         Your family, all in one view
       </h1>
       <p className="mx-auto mt-3 max-w-lg text-center text-muted-foreground text-pretty">
-        Open a GEDCOM file and explore generations of ancestors. Your file is read in this browser and never
-        uploaded.
+        Open the folder of your family research: a GEDCOM file with its photos and documents. Everything is
+        read in this browser and never uploaded.
       </p>
       {open && center && (
         <Link
@@ -184,26 +236,60 @@ function Start({ onRead }: { onRead(p: Pending): void }) {
           dragging && 'border-foreground bg-muted',
         )}
       >
-        <FileUpIcon className="size-7 text-muted-foreground" strokeWidth={1.5} aria-hidden />
+        <FolderOpenIcon className="size-7 text-muted-foreground" strokeWidth={1.5} aria-hidden />
         <input
           ref={input}
           type="file"
-          accept=".ged,.gedcom"
+          accept=".ged,.gedcom,.zip,.gdz"
           hidden
           onChange={(e) => {
-            void read(e.target.files?.[0])
+            void readFile(e.target.files?.[0])
             e.target.value = ''
           }}
         />
-        <Button
-          size="lg"
-          className="rounded-full px-5"
-          disabled={busy}
-          onClick={() => input.current?.click()}
-        >
-          {busy ? 'Reading your file…' : 'Choose a GEDCOM file'}
+        <input
+          ref={folderInput}
+          type="file"
+          webkitdirectory=""
+          hidden
+          onChange={(e) => {
+            const files = pathsOf(e.target.files ?? [])
+            e.target.value = ''
+            if (files.size) void attempt(async () => choose(openFiles(files), true))
+          }}
+        />
+        <Button size="lg" className="rounded-full px-5" disabled={busy} onClick={chooseFolder}>
+          {busy ? 'Reading your tree…' : 'Open a folder'}
         </Button>
-        <p className="text-sm text-muted-foreground">or drop a .ged file here</p>
+        <p className="text-center text-sm text-muted-foreground">
+          or drop it here, or{' '}
+          <button
+            type="button"
+            disabled={busy}
+            className="font-medium text-foreground underline underline-offset-4"
+            onClick={() => input.current?.click()}
+          >
+            open a .ged or .zip file
+          </button>
+        </p>
+        {choices && (
+          <div className="w-full max-w-sm">
+            <p className="mb-2 text-center text-sm">This folder has several trees. Which one?</p>
+            <ul className="space-y-1">
+              {choices.map((f) => (
+                <li key={f.name}>
+                  <Button
+                    variant="secondary"
+                    className="w-full"
+                    onClick={() => void attempt(() => read(f, f.partial))}
+                  >
+                    <bdi className="truncate">{f.name}</bdi>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {error && (
           <p role="alert" className="max-w-sm text-center text-sm text-destructive">
             {error}
@@ -211,20 +297,8 @@ function Start({ onRead }: { onRead(p: Pending): void }) {
         )}
       </div>
       <p className="mt-6 text-center text-sm text-muted-foreground text-pretty max-w-sm mx-auto">
-        No file yet? Ask your AI agent to research your family and create a GEDCOM file.{' '}
-        <button
-          type="button"
-          className="font-medium text-foreground underline underline-offset-4"
-          onClick={() =>
-            navigator.clipboard.writeText(AGENT_PROMPT).then(
-              () => setCopied('Copied'),
-              () => setCopied('Could not copy'),
-            )
-          }
-        >
-          <span aria-live="polite">{copied ?? 'Copy a prompt'}</span>
-        </button>
-        .
+        No tree yet? Ask your AI agent to research your family and build this folder.{' '}
+        <CopyPrompt text={RESEARCH_PROMPT}>Copy a prompt</CopyPrompt>.
       </p>
     </>
   )
@@ -234,18 +308,20 @@ function Review({ pending, onBack }: { pending: Pending; onBack(): void }) {
   const { openTree } = useTree()
   const { replace, dialog } = useReplace()
   const navigate = useNavigate()
-  const { tree } = pending
-  const [centerId, setCenterId] = useState(pending.suggested)
+  const { tree, saved, files } = pending
+  const library = useMemo(() => libraryOf(files.entries, files.stored), [files])
+  const [centerId, setCenterId] = useState(saved.centerId)
   const [choosing, setChoosing] = useState(false)
   const index = useMemo(() => new PeopleIndex(tree), [tree])
   const center = tree.people.get(centerId)!
 
   return (
-    <>
+    <LibraryContext value={library}>
       {dialog}
       <h1 className="font-serif text-4xl leading-tight">Your tree is ready</h1>
-      <p className="mt-1 mb-8 truncate text-muted-foreground">{pending.fileName}</p>
+      <p className="mt-1 mb-8 truncate text-muted-foreground">{saved.fileName}</p>
       <ImportReport report={tree.report} />
+      <OnlineFiles tree={tree} fileName={saved.fileName} className="mt-6 rounded-xl border bg-card p-4" />
       <section className="mt-8 border-t pt-6">
         <h2 className="font-serif text-2xl">Who is at the center?</h2>
         <p className="mt-1 text-sm text-muted-foreground">
@@ -280,19 +356,14 @@ function Review({ pending, onBack }: { pending: Pending; onBack(): void }) {
       </section>
       <div className="mt-8 flex justify-between">
         <Button variant="ghost" size="lg" onClick={onBack}>
-          Choose another file
+          Choose another tree
         </Button>
         <Button
           size="lg"
           className="rounded-full px-5"
           onClick={() =>
             replace(() => {
-              openTree(tree, {
-                fileName: pending.fileName,
-                text: pending.text,
-                encoding: pending.encoding,
-                centerId,
-              })
+              openTree(tree, { ...saved, centerId }, files)
               void navigate({ to: '/tree' })
             })
           }
@@ -300,6 +371,6 @@ function Review({ pending, onBack }: { pending: Pending; onBack(): void }) {
           Open the tree
         </Button>
       </div>
-    </>
+    </LibraryContext>
   )
 }

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useSmallPhoto } from '@/components/media'
 import { Command, CommandEmpty, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { lifespan } from '@/gedcom/dates'
 import { initials, birthSurnameOf } from '@/model/family'
@@ -7,15 +8,16 @@ import type { Person } from '@/model/types'
 import { cn } from '@/lib/utils'
 
 export function Avatar({ person, className }: { person: Person; className?: string }) {
+  const photo = useSmallPhoto(person.photo)
   return (
     <span
       aria-hidden
       className={cn(
-        'grid size-9 shrink-0 place-items-center rounded-full bg-muted font-serif text-sm text-muted-foreground italic',
+        'grid size-9 shrink-0 place-items-center overflow-hidden rounded-full bg-muted font-serif text-sm text-muted-foreground italic',
         className,
       )}
     >
-      {initials(person)}
+      {photo ? <img src={photo} alt="" className="size-full object-cover" /> : initials(person)}
     </span>
   )
 }

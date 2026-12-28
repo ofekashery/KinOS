@@ -11,6 +11,17 @@ export interface FuzzyDate {
   kind: 'exact' | 'about' | 'before' | 'after' | 'between' | 'period' | 'unparsed'
 }
 
+/** A photo or document. The file itself is beside the GEDCOM file, or online. */
+export interface Media {
+  /** A path from the folder of the GEDCOM file, or a link */
+  file: string
+  title?: string
+  /** As the file states it: "jpg" or "image/jpeg" */
+  format?: string
+  /** Position among the OBJE lines of whatever it belongs to. One line can hold several files. */
+  link: number
+}
+
 export interface Citation {
   sourceId?: string
   /** Text given directly on the citation when there is no source record */
@@ -19,6 +30,7 @@ export interface Citation {
   text?: string
   /** GEDCOM QUAY: 0 unreliable, 1 questionable, 2 secondary, 3 primary */
   quality?: 0 | 1 | 2 | 3
+  media: Media[]
 }
 
 export interface LifeEvent {
@@ -29,6 +41,7 @@ export interface LifeEvent {
   place?: string
   notes: string[]
   citations: Citation[]
+  media: Media[]
 }
 
 export interface PersonName {
@@ -59,6 +72,9 @@ export interface Person {
   spouseFamilyIds: string[]
   notes: string[]
   citations: Citation[]
+  media: Media[]
+  /** The profile photo */
+  photo?: Media
   birth?: LifeEvent
   death?: LifeEvent
   isDeceased: boolean
@@ -72,6 +88,7 @@ export interface Family {
   events: LifeEvent[]
   notes: string[]
   citations: Citation[]
+  media: Media[]
 }
 
 export interface Source {
@@ -82,6 +99,7 @@ export interface Source {
   repository?: string
   text?: string
   notes: string[]
+  media: Media[]
 }
 
 export interface ImportReport {
@@ -93,6 +111,8 @@ export interface ImportReport {
   events: number
   places: number
   sources: number
+  /** Every photo and document the file names, once each */
+  media: string[]
   /** Things in the file that this version does not show, with counts */
   notShown: { label: string; count: number }[]
   warnings: { label: string; count: number; examples: string[] }[]

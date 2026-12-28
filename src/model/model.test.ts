@@ -78,7 +78,8 @@ describe('import', () => {
     })
     expect(p.parentLinks).toEqual([{ familyId: 'F1' }])
     expect(t.people.get('I2')!.spouseFamilyIds).toEqual(['F1'])
-    expect(t.report.notShown).toContainEqual({ label: 'Photos and documents', count: 1 })
+    expect(p.photo).toMatchObject({ file: 'a.jpg', link: 0 })
+    expect(t.report.media).toEqual(['a.jpg'])
     expect(t.report.warnings.map((w) => w.examples[0])).toEqual(['harvest time', 'I404'])
   })
   it('keeps text from broken lines, and reports it only outside free text', () => {

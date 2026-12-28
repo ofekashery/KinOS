@@ -23,6 +23,7 @@ import {
   useRef,
 } from 'react'
 import { DropdownMenu, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { useSmallPhoto } from '@/components/media'
 import { cn } from '@/lib/utils'
 import { CARD_H, CARD_W, ROW_H, siblingsKey, type TreeCard, type TreeLayout } from '@/model/tree-layout'
 import type { FamilyTree } from '@/model/types'
@@ -260,6 +261,7 @@ function PersonBox({ data, selected }: NodeProps<PersonNode>) {
   const { person } = card
   const { years } = labelsFor(person)
   const fill = fillOf(data)
+  const photo = useSmallPhoto(person.photo)
   return (
     <div
       title={[person.name.full, years].filter(Boolean).join('  ·  ')}
@@ -281,10 +283,13 @@ function PersonBox({ data, selected }: NodeProps<PersonNode>) {
       }
     >
       {detail > 0 && (
-        <>
-          <bdi className="max-w-full truncate font-serif text-[17px] leading-tight">{person.name.full}</bdi>
-          {years && <span className="text-[11px] opacity-70">{years}</span>}
-        </>
+        <div className={cn('flex max-w-full items-center gap-2', photo && 'w-full text-start')}>
+          {photo && <img src={photo} alt="" className="size-9 shrink-0 rounded-full object-cover" />}
+          <div className="flex min-w-0 flex-col">
+            <bdi className="max-w-full truncate font-serif text-[17px] leading-tight">{person.name.full}</bdi>
+            {years && <span className="text-[11px] opacity-70">{years}</span>}
+          </div>
+        </div>
       )}
       {detail > 1 && (
         <>

@@ -1,5 +1,6 @@
 import type { Family, FamilyTree, Sex } from '../model/types'
 import { dateForInput, readDateInput } from './dates'
+import { isOnline, mimeOf } from '../media/kind'
 import { cleanText, FAMILY_EVENTS, isMarriedName, PERSON_EVENTS } from './parse'
 
 /**
@@ -59,6 +60,14 @@ export interface FactRef {
   id: string
   /** Position among the record's events */
   event?: number
+}
+
+/** What a photo or document belongs to. With `citation`, one source of that fact. */
+export interface MediaOwner {
+  record: 'INDI' | 'FAM' | 'SOUR'
+  id: string
+  event?: number
+  citation?: number
 }
 
 export interface CitationDraft {
@@ -415,6 +424,63 @@ export class GedcomEditor {
       const line = value ? (child(r, tag) ?? this.setChild(r, tag, value)!) : this.setChild(r, tag, '')
       if (line) this.writeText(line, value)
     }
+  }
+
+  // --- photos and documents
+
+  /** The file is kept in a record of its own, which every GEDCOM version allows. */
+  addMedia(at: MediaOwner, file: string, title: string) {
+    const parent = this.mediaOwner(at)
+    const id = this.newRecord('OBJE', 'M')
+    const encode = this.v7 && !isOnline(file)
+    const line = this.line(1, 'FILE', encode ? file.split('/').map(encodeURIComponent).join('/') : file)
+    const format = this.v7 ? mimeOf(file) : file.match(/\.(\w+)$/)?.[1].toLowerCase()
+    line.children.push(this.line(2, 'FORM', format ?? 'application/octet-stream'))
+    if (oneLine(title)) {
+      const titl = this.line(2, 'TITL', '')
+      this.writeText(titl, oneLine(title))
+      line.children.push(titl)
+    }
+    this.record(id, 'OBJE').children.push(line)
+    const last = parent.children.findLastIndex((c) => c.tag === 'OBJE')
+    const link = this.line(parent.level + 1, 'OBJE', `@${id}@`)
+    parent.children.splice(last < 0 ? parent.children.length : last + 1, 0, link)
+  }
+
+  /** The file on disk is never deleted, only what the tree says about it. */
+  removeMedia(at: MediaOwner, link: number) {
+    const parent = this.mediaOwner(at)
+    const line = this.mediaLink(parent, link)
+    remove(parent, line)
+    const record = this.records.find((r) => r.tag === 'OBJE' && r.id && pointsTo(line, r.id))
+    const uses = (l: Line): boolean => pointsTo(l, record!.id!) || l.children.some(uses)
+    if (record && !this.records.some(uses)) this.records.splice(this.records.indexOf(record), 1)
+  }
+
+  setProfilePhoto(personId: string, link: number) {
+    const r = this.record(personId, 'INDI')
+    const chosen = this.mediaLink(r, link)
+    for (const l of r.children) {
+      if (l.tag === 'OBJE' && l !== chosen)
+        l.children = l.children.filter((c) => c.tag !== '_PRIM' && c.tag !== '_PERSONALPHOTO')
+    }
+    this.setChild(chosen, '_PRIM', 'Y')
+    // Programs that do not know the mark take the first photo.
+    const first = r.children.findIndex((c) => c.tag === 'OBJE')
+    remove(r, chosen)
+    r.children.splice(first, 0, chosen)
+  }
+
+  private mediaOwner({ record, id, event, citation }: MediaOwner): Line {
+    if (record === 'SOUR') return this.record(id, 'SOUR')
+    const at = { record, id, event }
+    return citation === undefined ? this.fact(at) : this.citation(at, citation)
+  }
+
+  private mediaLink(parent: Line, link: number): Line {
+    const line = parent.children.filter((c) => c.tag === 'OBJE')[link]
+    if (!line) throw new Error('This file is no longer in the tree.')
+    return line
   }
 
   private fact(at: FactRef): Line {

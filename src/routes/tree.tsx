@@ -9,6 +9,7 @@ import {
   PlusIcon,
   FocusIcon,
   Redo2Icon,
+  RefreshCwIcon,
   SaveIcon,
   SearchIcon,
   Undo2Icon,
@@ -18,6 +19,7 @@ import type { ChartHandle } from '@/components/chart-view'
 import { EditDialog, type EditRequest } from '@/components/edit-dialog'
 import { FanChart } from '@/components/fan-chart'
 import { ImportReport } from '@/components/import-report'
+import { OnlineFiles, onlineFiles } from '@/components/online-files'
 import { PersonCard } from '@/components/person-card'
 import { PersonPicker } from '@/components/person-picker'
 import { TreeChart } from '@/components/tree-chart'
@@ -39,7 +41,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import type { SaveAs } from '@/data/file'
 import { type OpenTree, useTree } from '@/data/tree-context'
+import { GedcomError } from '@/gedcom/parse'
 import { cn } from '@/lib/utils'
 import { buildFan } from '@/model/fan'
 import { Kinship } from '@/model/kinship'
@@ -72,12 +76,27 @@ const isMac = navigator.platform.startsWith('Mac')
 
 function TreeView({ open }: { open: OpenTree }) {
   const { tree, index, saved } = open
-  const { storage, setHome, close, undo, redo, undoLabel, redoLabel, save } = useTree()
+  const {
+    storage,
+    setHome,
+    close,
+    undo,
+    redo,
+    undoLabel,
+    redoLabel,
+    save,
+    reload,
+    locked,
+    fileChanged,
+    library,
+  } = useTree()
   const navigate = useNavigate()
   const { personId } = useParams({ strict: false })
   const search = useSearch({ strict: false })
   const chart = useRef<ChartHandle>(null)
-  const [dialog, setDialog] = useState<'search' | 'center' | 'report' | 'remove' | 'changed'>()
+  const [dialog, setDialog] = useState<
+    'search' | 'center' | 'report' | 'remove' | 'changed' | 'place' | 'online'
+  >()
   const [editing, setEditing] = useState<EditRequest>()
   const [notice, setNotice] = useState<string>()
   const zoomLabel = useRef<HTMLSpanElement>(null)
@@ -174,19 +193,39 @@ function TreeView({ open }: { open: OpenTree }) {
   }, [request, firstSpot, personId])
 
   const saveFile = useCallback(
-    async (asNew = false) => {
+    async (as?: SaveAs) => {
       try {
-        const result = await save(asNew)
-        if (result.status === 'changed') setDialog('changed')
+        const result = await save(as)
+        if (result.status === 'changed' || result.status === 'place') setDialog(result.status)
+        else if (result.status === 'copied') setNotice(`Your version is in ${result.fileName}`)
         else if (result.status === 'saved') setNotice(`Saved to ${result.fileName}`)
         else if (result.status === 'downloaded')
           setNotice(`${result.fileName} is in your downloads. Each save here makes a new file.`)
       } catch (e) {
         console.error(e)
-        setNotice('The file could not be saved. Your changes are still kept in this browser.')
+        setNotice('The tree could not be saved. Your changes are still kept in this browser.')
       }
     },
     [save],
+  )
+  const readAgain = useCallback(
+    async (discard?: boolean) => {
+      try {
+        const result = await reload(discard)
+        if (result === 'conflict') setDialog('changed')
+        else if (result === 'reloaded')
+          setNotice('The tree was read again. Undo brings back what was here before.')
+        else if (result === 'same') setNotice('The tree is up to date.')
+      } catch (e) {
+        console.error(e)
+        setNotice(
+          e instanceof GedcomError
+            ? `The file has a problem, so the tree here stayed as it was. ${e.message}`
+            : 'The folder could not be read. It may have been moved or deleted.',
+        )
+      }
+    },
+    [reload],
   )
   useEffect(() => {
     if (!notice) return
@@ -292,12 +331,27 @@ function TreeView({ open }: { open: OpenTree }) {
           </DropdownMenuTrigger>
           <DropdownMenuContent className="w-60">
             <p className="truncate px-1.5 py-1 text-xs text-muted-foreground">{saved.fileName}</p>
-            <DropdownMenuItem onClick={() => void saveFile()}>Save to file</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => void saveFile(true)}>Save as a new file</DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void saveFile()}>
+              {saved.folder ? 'Save to folder' : 'Save to file'}
+            </DropdownMenuItem>
+            {!saved.folder && !library.entries.length && (
+              <DropdownMenuItem onClick={() => void saveFile('new')}>Save as a new file</DropdownMenuItem>
+            )}
+            <DropdownMenuItem onClick={() => void saveFile('zip')} disabled={locked}>
+              Save a copy as ZIP
+            </DropdownMenuItem>
+            {saved.file && (
+              <DropdownMenuItem onClick={() => void readAgain()}>
+                {saved.folder ? 'Reload from folder' : 'Reload from file'}
+              </DropdownMenuItem>
+            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => setDialog('center')}>Change center person</DropdownMenuItem>
             <DropdownMenuItem onClick={() => setDialog('report')}>Import report</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => void navigate({ to: '/' })}>Open another file</DropdownMenuItem>
+            {onlineFiles(tree) > 0 && (
+              <DropdownMenuItem onClick={() => setDialog('online')}>Download linked files</DropdownMenuItem>
+            )}
+            <DropdownMenuItem onClick={() => void navigate({ to: '/' })}>Open another tree</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem variant="destructive" onClick={() => setDialog('remove')}>
               Remove from this browser
@@ -336,7 +390,21 @@ function TreeView({ open }: { open: OpenTree }) {
             title="Your changes are kept in this browser. Save to put them in a file."
             onClick={() => void saveFile()}
           >
-            <SaveIcon /> Save to file
+            <SaveIcon /> {saved.folder ? 'Save to folder' : 'Save to file'}
+          </Button>
+        )}
+        {(locked || fileChanged) && (
+          <Button
+            variant="ghost"
+            className="h-10 rounded-full bg-card px-4 shadow-float"
+            title={
+              locked
+                ? 'Your browser asks again before KinOS can read the photos in the folder.'
+                : 'Another program, such as your AI agent, changed the file.'
+            }
+            onClick={() => void readAgain()}
+          >
+            <RefreshCwIcon /> {locked ? 'Reconnect folder' : 'Load new version'}
           </Button>
         )}
         {center.id !== home.id && (
@@ -547,16 +615,18 @@ function TreeView({ open }: { open: OpenTree }) {
               <DialogTitle className="font-serif text-2xl">Import report</DialogTitle>
               <DialogDescription className="truncate">{saved.fileName}</DialogDescription>
             </DialogHeader>
-            <ImportReport report={tree.report} />
+            <ImportReport report={tree.report} locked={locked} />
           </DialogContent>
         )}
         {dialog === 'changed' && (
-          <DialogContent>
+          <DialogContent className="sm:max-w-md">
             <DialogHeader>
               <DialogTitle className="font-serif text-2xl">This file changed elsewhere</DialogTitle>
               <DialogDescription>
-                {saved.fileName} was changed since you last saved it here, so it was not replaced. Save your
-                version as a new file to keep both.
+                {saved.fileName} was changed by another program, and you have changes here that are not in it.
+                {saved.folder
+                  ? ' Keep a copy of your version in the backup folder, and then load the new one.'
+                  : ' Save your version as a new file to keep both.'}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
@@ -564,14 +634,79 @@ function TreeView({ open }: { open: OpenTree }) {
                 Not now
               </Button>
               <Button
+                variant="outline"
                 onClick={() => {
                   setDialog(undefined)
-                  void saveFile(true)
+                  void readAgain(true)
                 }}
               >
-                Save as a new file
+                Load without mine
+              </Button>
+              {saved.folder ? (
+                <Button
+                  onClick={async () => {
+                    setDialog(undefined)
+                    const copy = await save('copy').catch(() => undefined)
+                    if (copy?.status !== 'copied') setNotice('No copy could be saved, so nothing was loaded.')
+                    else await readAgain(true)
+                  }}
+                >
+                  Keep a copy and load
+                </Button>
+              ) : (
+                <Button
+                  onClick={() => {
+                    setDialog(undefined)
+                    void saveFile('new')
+                  }}
+                >
+                  Save as a new file
+                </Button>
+              )}
+            </DialogFooter>
+          </DialogContent>
+        )}
+        {dialog === 'place' && (
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle className="font-serif text-2xl">Where should this tree live?</DialogTitle>
+              <DialogDescription>
+                It has photos or documents, so it needs a folder. Choose where to put it, and KinOS makes the
+                folder there. Your original file stays as it is.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setDialog(undefined)
+                  void saveFile('zip')
+                }}
+              >
+                Save as ZIP
+              </Button>
+              <Button
+                onClick={() => {
+                  setDialog(undefined)
+                  void saveFile('folder')
+                }}
+              >
+                Choose a place
               </Button>
             </DialogFooter>
+          </DialogContent>
+        )}
+        {dialog === 'online' && (
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle className="font-serif text-2xl">Download linked files</DialogTitle>
+              <DialogDescription>
+                {saved.dirty
+                  ? 'You have changes that are not saved yet. Save them first, because your agent reads the saved file.'
+                  : 'When your agent is done, open the folder it made, or reload it if it is already open here.'}
+              </DialogDescription>
+            </DialogHeader>
+            <OnlineFiles tree={tree} fileName={saved.fileName} />
           </DialogContent>
         )}
         {dialog === 'remove' && (

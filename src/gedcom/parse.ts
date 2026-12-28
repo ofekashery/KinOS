@@ -3,11 +3,13 @@ import type {
   Family,
   FamilyTree,
   LifeEvent,
+  Media,
   ParentLink,
   Person,
   PersonName,
   Source,
 } from '../model/types'
+import { isImage, isOnline } from '../media/kind'
 import { parseDate } from './dates'
 
 interface Node {
@@ -70,7 +72,6 @@ export const FAMILY_EVENTS: Record<string, string> = {
   FACT: 'Fact',
 }
 const NOT_SHOWN: Record<string, string> = {
-  OBJE: 'Photos and documents',
   CHAN: 'Edit history',
   CREA: 'Edit history',
   REFN: 'Reference numbers',
@@ -122,8 +123,10 @@ export function parseGedcom(text: string, encoding = 'UTF-8', encodingGuessed = 
 
   const noteRecords = new Map<string, string>()
   const repos = new Map<string, string>()
+  const mediaRecords = new Map<string, Node>()
   for (const r of records) {
     if (r.id && (r.tag === 'NOTE' || r.tag === 'SNOTE')) noteRecords.set(r.id, r.value)
+    if (r.id && r.tag === 'OBJE') mediaRecords.set(r.id, r)
     if (r.id && r.tag === 'REPO') repos.set(r.id, child(r, 'NAME')?.value ?? '')
   }
 
@@ -135,18 +138,56 @@ export function parseGedcom(text: string, encoding = 'UTF-8', encodingGuessed = 
     return found?.trim() ? [cleanText(found)] : []
   }
 
+  const head = records.find((r) => r.tag === 'HEAD')
+  const version = head && child(head, 'GEDC') && child(child(head, 'GEDC')!, 'VERS')?.value.trim()
+  const files = new Set<string>()
+  const filesOf = (record: Node, link: number): Media[] =>
+    kids(record, 'FILE').flatMap((f) => {
+      const file = readPath(f.value, !!version?.startsWith('7'))
+      if (!file) return []
+      files.add(file)
+      // The title and format are below the file in records, and beside it in most other places.
+      const read = (tag: string) => cleanText((child(f, tag) ?? child(record, tag))?.value ?? '') || undefined
+      return { file, title: read('TITL'), format: read('FORM'), link }
+    })
+  const readMedia = (owner: Node): Media[] =>
+    kids(owner, 'OBJE').flatMap((n, link) => {
+      const ref = pointer(n.value)
+      const record = ref ? mediaRecords.get(ref) : n
+      if (!record) warn('Photos and documents that point to a missing record', ref)
+      return record ? filesOf(record, link) : []
+    })
+  // Also counts files that nothing in the tree uses
+  for (const r of mediaRecords.values()) filesOf(r, 0)
+
+  /** A photo marked as the main one, or else the first. A mark on the person beats one on a shared photo. */
+  const pickPhoto = (owner: Node, media: Media[]) => {
+    const links = kids(owner, 'OBJE')
+    const says = (n: Node | undefined, tag: string) => !!n && /^y/i.test(child(n, tag)?.value.trim() ?? '')
+    const rank = ({ link }: Media) => {
+      const n = links[link]
+      const record = mediaRecords.get(pointer(n.value) ?? '')
+      if (says(n, '_PRIM')) return 3
+      if (says(record, '_PRIM')) return 2
+      return says(n, '_PERSONALPHOTO') || says(record, '_PERSONALPHOTO') ? 1 : 0
+    }
+    return media.filter(isImage).sort((a, b) => rank(b) - rank(a))[0]
+  }
+
   const readCitation = (n: Node): Citation => {
     const ref = pointer(n.value)
     const data = child(n, 'DATA')
     const quality = child(n, 'QUAY')?.value.trim()
     const texts = [...kids(n, 'TEXT'), ...(data ? kids(data, 'TEXT') : [])].map((t) => cleanText(t.value))
-    for (const c of n.children) if (!['PAGE', 'DATA', 'QUAY', 'TEXT', 'EVEN'].includes(c.tag)) skip(c.tag)
+    for (const c of n.children)
+      if (!['PAGE', 'DATA', 'QUAY', 'TEXT', 'EVEN', 'OBJE'].includes(c.tag)) skip(c.tag)
     return {
       sourceId: ref,
       title: ref ? undefined : cleanText(n.value) || undefined,
       page: child(n, 'PAGE')?.value.trim() || undefined,
       text: texts.join('\n') || undefined,
       quality: quality && /^[0-3]$/.test(quality) ? (Number(quality) as 0 | 1 | 2 | 3) : undefined,
+      media: readMedia(n),
     }
   }
 
@@ -154,7 +195,13 @@ export function parseGedcom(text: string, encoding = 'UTF-8', encodingGuessed = 
   const places = new Set<string>()
   const readEvent = (n: Node, labels: Record<string, string>): LifeEvent => {
     eventCount++
-    const event: LifeEvent = { type: n.tag, label: labels[n.tag], notes: [], citations: [] }
+    const event: LifeEvent = {
+      type: n.tag,
+      label: labels[n.tag],
+      notes: [],
+      citations: [],
+      media: readMedia(n),
+    }
     const details: string[] = []
     if (n.value && n.value.trim() !== 'Y') details.push(cleanText(n.value))
     for (const c of n.children) {
@@ -204,6 +251,7 @@ export function parseGedcom(text: string, encoding = 'UTF-8', encodingGuessed = 
         case 'FAMC':
         case 'HUSB':
         case 'WIFE':
+        case 'OBJE':
           break
         default:
           skip(c.tag)
@@ -239,6 +287,7 @@ export function parseGedcom(text: string, encoding = 'UTF-8', encodingGuessed = 
         spouseFamilyIds: [],
         notes: [],
         citations: [],
+        media: readMedia(r),
         isDeceased: false,
       }
       for (const c of r.children) {
@@ -262,8 +311,9 @@ export function parseGedcom(text: string, encoding = 'UTF-8', encodingGuessed = 
         } else if (c.tag === 'NOTE' || c.tag === 'SNOTE') p.notes.push(...readNote(c))
         else if (c.tag === 'SOUR') p.citations.push(readCitation(c))
         else if (PERSON_EVENTS[c.tag]) p.events.push(readEvent(c, PERSON_EVENTS))
-        else skip(c.tag)
+        else if (c.tag !== 'OBJE') skip(c.tag)
       }
+      p.photo = pickPhoto(r, p.media)
       // People are shown by their married name; the name they were born with comes right after it.
       const married = names.findIndex((n) => n.kind === 'married')
       if (married > 0) {
@@ -289,7 +339,7 @@ export function parseGedcom(text: string, encoding = 'UTF-8', encodingGuessed = 
         warn('Repeated family IDs; the first was kept', r.id)
         continue
       }
-      const f: Family = { id: r.id, childIds: [], events: [], notes: [], citations: [] }
+      const f: Family = { id: r.id, childIds: [], events: [], notes: [], citations: [], media: readMedia(r) }
       for (const c of r.children) {
         const ref = pointer(c.value)
         if (c.tag === 'HUSB' || c.tag === 'WIFE') {
@@ -305,7 +355,7 @@ export function parseGedcom(text: string, encoding = 'UTF-8', encodingGuessed = 
         } else if (c.tag === 'NOTE' || c.tag === 'SNOTE') f.notes.push(...readNote(c))
         else if (c.tag === 'SOUR') f.citations.push(readCitation(c))
         else if (FAMILY_EVENTS[c.tag]) f.events.push(readEvent(c, FAMILY_EVENTS))
-        else if (c.tag !== 'NCHI') skip(c.tag)
+        else if (c.tag !== 'NCHI' && c.tag !== 'OBJE') skip(c.tag)
       }
       families.set(f.id, f)
     } else if (r.tag === 'SOUR' && r.id) {
@@ -321,8 +371,9 @@ export function parseGedcom(text: string, encoding = 'UTF-8', encodingGuessed = 
         repository: (repoRef && repos.get(repoRef)) || undefined,
         text: cleanText(child(r, 'TEXT')?.value ?? '') || undefined,
         notes: [...kids(r, 'NOTE'), ...kids(r, 'SNOTE')].flatMap(readNote),
+        media: readMedia(r),
       })
-    } else if (!['HEAD', 'TRLR', 'NOTE', 'SNOTE', 'REPO', 'SOUR'].includes(r.tag)) skip(r.tag)
+    } else if (!['HEAD', 'TRLR', 'NOTE', 'SNOTE', 'REPO', 'SOUR', 'OBJE'].includes(r.tag)) skip(r.tag)
   }
 
   if (!people.size) throw new GedcomError('This file has no people in it.')
@@ -335,14 +386,13 @@ export function parseGedcom(text: string, encoding = 'UTF-8', encodingGuessed = 
     }
   }
 
-  const head = records.find((r) => r.tag === 'HEAD')
   const software = head && child(head, 'SOUR')
   return {
     people,
     families,
     sources,
     report: {
-      version: head && child(head, 'GEDC') ? child(child(head, 'GEDC')!, 'VERS')?.value.trim() : undefined,
+      version: version || undefined,
       software: (software && child(software, 'NAME')?.value.trim()) || software?.value.trim() || undefined,
       encoding,
       people: people.size,
@@ -350,6 +400,7 @@ export function parseGedcom(text: string, encoding = 'UTF-8', encodingGuessed = 
       events: eventCount,
       places: places.size,
       sources: sources.size,
+      media: [...files],
       notShown: [...notShown].map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count),
       warnings: [...warnings].map(([label, w]) => ({ label, ...w })),
     },
@@ -498,6 +549,17 @@ function readOtherSurnames(n: Node): PersonName[] {
       const full = !given || surname.startsWith(`${given} `) ? surname : `${given} ${surname}`
       return { full, given, surname, kind: c.tag === '_MARNM' ? 'married' : 'former' }
     })
+}
+
+/** GEDCOM 7 writes paths like web addresses, with %20 for a space. Links are kept as they are. */
+function readPath(value: string, encoded: boolean): string {
+  const path = value.trim().replace(/@@/g, '@')
+  if (!encoded || isOnline(path)) return path
+  try {
+    return decodeURIComponent(path)
+  } catch {
+    return path
+  }
 }
 
 const child = (n: Node, tag: string) => n.children.find((c) => c.tag === tag)

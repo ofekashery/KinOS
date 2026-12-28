@@ -1,8 +1,15 @@
+import { use } from 'react'
+import { LibraryContext } from '@/components/media'
+import { isOnline } from '@/media/kind'
 import type { ImportReport as Report } from '@/model/types'
 
 const n = (x: number) => x.toLocaleString('en')
 
-export function ImportReport({ report }: { report: Report }) {
+export function ImportReport({ report, locked }: { report: Report; locked?: boolean }) {
+  const library = use(LibraryContext)
+  const online = report.media.filter(isOnline).length
+  const found = report.media.filter((f) => library.find(f)).length
+  const missing = report.media.filter((f) => !isOnline(f) && !library.find(f))
   const counts: [string, number][] = [
     ['People', report.people],
     ['Families', report.families],
@@ -20,6 +27,30 @@ export function ImportReport({ report }: { report: Report }) {
           </div>
         ))}
       </dl>
+      {report.media.length > 0 && (
+        <div>
+          <p className="font-medium">
+            {n(report.media.length)}{' '}
+            {report.media.length === 1 ? 'photo or document' : 'photos and documents'}
+          </p>
+          <p className="text-muted-foreground">
+            {locked
+              ? 'Reconnect the folder to see them.'
+              : [
+                  found && `${n(found)} here`,
+                  online && `${n(online)} online`,
+                  missing.length && `${n(missing.length)} not found`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+          </p>
+          {!locked && missing.length > 0 && (
+            <p className="truncate text-xs text-muted-foreground" dir="auto">
+              Not found, for example: {missing.slice(0, 3).join(' | ')}
+            </p>
+          )}
+        </div>
+      )}
       {report.warnings.length > 0 && (
         <details>
           <summary className="cursor-pointer font-medium">
