@@ -70,7 +70,7 @@ export function PersonCard({
       >
         <XIcon />
       </Button>
-      <div className="flex-1 overflow-y-auto overscroll-contain px-5 pt-8 pb-8">
+      <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-8">
         <header className="flex items-center gap-4 pe-8">
           <Avatar person={person} className="size-16 text-2xl" />
           <div className="min-w-0">
@@ -109,23 +109,14 @@ export function PersonCard({
         })}
 
         <div className="mt-5 flex gap-2">
-          {positions > 0 && (
-            <Button className="flex-1" size="lg" onClick={onShow}>
-              <LocateFixedIcon /> Show in tree
-            </Button>
-          )}
           {!isCenter && (
-            <Button
-              className="flex-1"
-              size="lg"
-              variant={positions > 0 ? 'secondary' : 'default'}
-              onClick={onCenter}
-            >
-              Center on this person
+            <Button className="flex-1" size="lg" title="Center on this person" onClick={onCenter}>
+              Center here
             </Button>
           )}
           <Button
-            size="lg"
+            className={isCenter ? 'flex-1' : undefined}
+            size={isCenter ? 'lg' : 'icon-lg'}
             variant="secondary"
             aria-label={`Edit ${person.name.full}`}
             title="Edit"
@@ -133,6 +124,17 @@ export function PersonCard({
           >
             <PencilIcon /> {isCenter && 'Edit'}
           </Button>
+          {positions > 0 && (
+            <Button
+              size="icon-lg"
+              variant="secondary"
+              aria-label={`Show ${person.name.full} in the tree`}
+              title="Show in tree"
+              onClick={onShow}
+            >
+              <LocateFixedIcon />
+            </Button>
+          )}
         </div>
         {positions > 1 && (
           <button
@@ -168,8 +170,8 @@ export function PersonCard({
           </p>
         )}
 
-        <Tabs key={person.id} defaultValue="story" className="mt-5 gap-5">
-          <TabsList className="h-10! w-full rounded-full">
+        <Tabs key={person.id} defaultValue="story" className="mt-2 gap-3">
+          <TabsList className="h-9! w-full rounded-full">
             {['Story', 'Family', 'Sources', 'Notes'].map((t) => (
               <TabsTrigger key={t} value={t.toLowerCase()} className="rounded-full">
                 {t}
