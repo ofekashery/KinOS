@@ -103,6 +103,10 @@ describe('photos and documents in GEDCOM', () => {
     const p = parseGedcom(after).people.get('I1')!
     expect(p.photo).toMatchObject({ file: 'media/two%20words.png', link: 0 })
     expect(after).not.toContain('_PERSONALPHOTO')
+    const added = edit(file(), (e) =>
+      e.setProfilePhoto('I1', e.addMedia({ record: 'INDI', id: 'I1' }, 'media/new.jpg', '')),
+    )
+    expect(parseGedcom(added).people.get('I1')!.photo!.file).toBe('media/new.jpg')
     const back = edit(after, (e) => e.setProfilePhoto('I1', 1))
     expect(parseGedcom(back).people.get('I1')!.photo!.title).toBe('At school')
   })

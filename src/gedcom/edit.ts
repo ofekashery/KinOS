@@ -428,8 +428,8 @@ export class GedcomEditor {
 
   // --- photos and documents
 
-  /** The file is kept in a record of its own, which every GEDCOM version allows. */
-  addMedia(at: MediaOwner, file: string, title: string) {
+  /** The file is kept in a record of its own, which every GEDCOM version allows. Returns its position. */
+  addMedia(at: MediaOwner, file: string, title: string): number {
     const parent = this.mediaOwner(at)
     const id = this.newRecord('OBJE', 'M')
     const encode = this.v7 && !isOnline(file)
@@ -445,6 +445,7 @@ export class GedcomEditor {
     const last = parent.children.findLastIndex((c) => c.tag === 'OBJE')
     const link = this.line(parent.level + 1, 'OBJE', `@${id}@`)
     parent.children.splice(last < 0 ? parent.children.length : last + 1, 0, link)
+    return parent.children.filter((c) => c.tag === 'OBJE').indexOf(link)
   }
 
   /** The file on disk is never deleted, only what the tree says about it. */

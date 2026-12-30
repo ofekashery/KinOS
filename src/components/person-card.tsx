@@ -1,4 +1,5 @@
 import {
+  CameraIcon,
   ChevronRightIcon,
   LocateFixedIcon,
   PencilIcon,
@@ -77,7 +78,7 @@ export function PersonCard({
       </Button>
       <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-8">
         <header className="flex items-center gap-4 pe-8">
-          <Avatar person={person} className="size-16 text-2xl" />
+          <ProfilePhoto key={person.id} person={person} />
           <div className="min-w-0">
             <h2 className="font-serif text-3xl leading-[1.1] text-balance">
               <bdi>{person.name.full}</bdi>
@@ -177,7 +178,7 @@ export function PersonCard({
 
         <Tabs key={person.id} defaultValue="story" className="mt-2 gap-3">
           <TabsList className="h-9! w-full rounded-full">
-            {['Story', 'Family', 'Photos', 'Sources', 'Notes'].map((t) => (
+            {['Story', 'Family', 'Sources', 'Notes'].map((t) => (
               <TabsTrigger key={t} value={t.toLowerCase()} className="rounded-full">
                 {t}
               </TabsTrigger>
@@ -188,9 +189,6 @@ export function PersonCard({
           </TabsContent>
           <TabsContent value="family">
             <FamilyTab tree={tree} person={person} onOpen={onOpen} onEdit={onEdit} />
-          </TabsContent>
-          <TabsContent value="photos">
-            <Photos tree={tree} person={person} />
           </TabsContent>
           <TabsContent value="sources">
             {sources.length ? (
@@ -271,6 +269,7 @@ export function PersonCard({
             >
               <PlusIcon /> Add a source
             </Button>
+            <Files tree={tree} person={person} />
           </TabsContent>
           <TabsContent value="notes">
             {notes.length ? (
@@ -337,7 +336,61 @@ function photosOf(tree: FamilyTree, person: Person): Photo[] {
   ]
 }
 
-function Photos({ tree, person }: { tree: FamilyTree; person: Person }) {
+/** The photo at the top of the card. A click chooses another one. */
+function ProfilePhoto({ person }: { person: Person }) {
+  const { edit } = useTree()
+  const input = useRef<HTMLInputElement>(null)
+  const [failed, setFailed] = useState(false)
+  const label = person.photo ? 'Change the profile photo' : 'Add a profile photo'
+  const choose = async (list: File[]) => {
+    const [photo] = await stage(list)
+    if (!photo) return
+    edit(
+      `${person.photo ? 'Change' : 'Add'} photo of ${person.name.full}`,
+      (e) =>
+        e.setProfilePhoto(person.id, e.addMedia({ record: 'INDI', id: person.id }, photo.path, photo.title)),
+      new Map([[photo.path, photo.blob]]),
+    )
+  }
+  return (
+    <div className="shrink-0">
+      <button
+        type="button"
+        aria-label={label}
+        title={label}
+        onClick={() => input.current?.click()}
+        className="group relative block rounded-full"
+      >
+        <Avatar person={person} className="size-16 text-2xl" />
+        <span
+          aria-hidden
+          className="absolute -right-1 -bottom-1 grid size-6 place-items-center rounded-full border bg-card text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+        >
+          <CameraIcon className="size-3.5" />
+        </span>
+      </button>
+      <input
+        ref={input}
+        type="file"
+        accept="image/*"
+        hidden
+        onChange={(e) => {
+          setFailed(false)
+          choose([...(e.target.files ?? [])]).catch(() => setFailed(true))
+          e.target.value = ''
+        }}
+      />
+      {failed && (
+        <p role="alert" className="mt-1 w-16 text-center text-xs text-destructive">
+          Could not be added
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** Photos and documents that are not part of a source */
+function Files({ tree, person }: { tree: FamilyTree; person: Person }) {
   const { edit } = useTree()
   const input = useRef<HTMLInputElement>(null)
   const photos = photosOf(tree, person)
@@ -353,9 +406,10 @@ function Photos({ tree, person }: { tree: FamilyTree; person: Person }) {
     )
   }
   return (
-    <>
-      {photos.length ? (
-        <ul className="mb-6 grid grid-cols-3 gap-x-2 gap-y-3">
+    <section className="mt-8">
+      <h3 className="mb-3 font-serif text-xl">Photos and files</h3>
+      {photos.length > 0 && (
+        <ul className="mb-4 grid grid-cols-3 gap-x-2 gap-y-3">
           {photos.map(({ media, at, about }, i) => {
             const own = at.record === 'INDI' && at.event === undefined
             const isProfile = media === person.photo
@@ -387,14 +441,11 @@ function Photos({ tree, person }: { tree: FamilyTree; person: Person }) {
             )
           })}
         </ul>
-      ) : (
-        <Empty>No photos are recorded for this person.</Empty>
       )}
       <input
         ref={input}
         type="file"
         multiple
-        accept="image/*,.pdf"
         hidden
         onChange={(e) => {
           setFailed(false)
@@ -403,14 +454,14 @@ function Photos({ tree, person }: { tree: FamilyTree; person: Person }) {
         }}
       />
       <Button variant="secondary" size="lg" className="w-full" onClick={() => input.current?.click()}>
-        <PlusIcon /> Add photos
+        <PlusIcon /> Add photos or files
       </Button>
       {failed && (
         <p role="alert" className="mt-2 text-center text-destructive">
           These files could not be added.
         </p>
       )}
-    </>
+    </section>
   )
 }
 
